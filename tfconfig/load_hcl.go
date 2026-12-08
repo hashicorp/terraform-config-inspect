@@ -562,6 +562,18 @@ func LoadModuleFromFile(file *hcl.File, mod *Module) hcl.Diagnostics {
 				}
 			}
 
+			if r.Mode == ManagedResourceMode {
+				for _, innerBlock := range content.Blocks {
+					if innerBlock.Type != "provisioner" {
+						continue
+					}
+
+					provisioner, provisionerDiags := decodeProvisionerBlock(innerBlock, file)
+					diags = append(diags, provisionerDiags...)
+					r.Provisioners = append(r.Provisioners, provisioner)
+				}
+			}
+
 		case "module":
 
 			content, _, contentDiags := block.Body.PartialContent(moduleCallSchema)
@@ -625,4 +637,73 @@ func decodeExprWithVars(expr hcl.Expression, file *hcl.File) (string, hcl.Diagno
 	var value string
 	valDiags := gohcl.DecodeExpression(expr, nil, &value)
 	return value, valDiags
+}
+
+func decodeProvisionerBlock(block *hcl.Block, file *hcl.File) (*Provisioner, hcl.Diagnostics) {
+	content, configBody, diags := block.Body.PartialContent(provisionerSchema)
+	provisioner := &Provisioner{
+		Type:      block.Labels[0],
+		When:      "create",
+		OnFailure: "fail",
+		Config:    decodeBodyAttributes(configBody, file),
+		Pos:       sourcePosHCL(block.DefRange),
+	}
+
+	if attr, exists := content.Attributes["when"]; exists {
+		provisioner.When = decodeKeyword(attr.Expr)
+	}
+	if attr, exists := content.Attributes["on_failure"]; exists {
+		provisioner.OnFailure = decodeKeyword(attr.Expr)
+	}
+
+	for _, innerBlock := range content.Blocks {
+		if innerBlock.Type == "connection" {
+			provisioner.Connection = &Connection{
+				Config: decodeBodyAttributes(innerBlock.Body, file),
+				Pos:    sourcePosHCL(innerBlock.DefRange),
+			}
+		}
+	}
+
+	return provisioner, diags
+}
+
+func decodeKeyword(expr hcl.Expression) string {
+	if keyword := hcl.ExprAsKeyword(expr); keyword != "" {
+		return keyword
+	}
+
+	var keyword string
+	if diags := gohcl.DecodeExpression(expr, nil, &keyword); !diags.HasErrors() {
+		return keyword
+	}
+	return ""
+}
+
+func decodeBodyAttributes(body hcl.Body, file *hcl.File) map[string]interface{} {
+	attrs, _ := body.JustAttributes()
+	if len(attrs) == 0 {
+		return nil
+	}
+
+	config := make(map[string]interface{}, len(attrs))
+	for name, attr := range attrs {
+		value, diags := attr.Expr.Value(nil)
+		if diags.HasErrors() || !value.IsWhollyKnown() {
+			rng := attr.Expr.Range()
+			config[name] = string(rng.SliceBytes(file.Bytes))
+			continue
+		}
+
+		valueJSON, err := ctyjson.Marshal(value, value.Type())
+		if err != nil {
+			panic(fmt.Errorf("failed to serialize provisioner configuration as JSON: %s", err))
+		}
+		var decoded interface{}
+		if err := json.Unmarshal(valueJSON, &decoded); err != nil {
+			panic(fmt.Errorf("failed to re-parse provisioner configuration as JSON: %s", err))
+		}
+		config[name] = decoded
+	}
+	return config
 }

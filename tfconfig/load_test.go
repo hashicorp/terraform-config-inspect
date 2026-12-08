@@ -181,6 +181,87 @@ func TestLoadProviderDynamicSource(t *testing.T) {
 	}
 }
 
+func TestLoadResourceProvisioners(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "main.tf")
+	src := []byte(`resource "null_resource" "example" {
+  provisioner "local-exec" {
+    command     = "echo ready"
+    working_dir = path.module
+    environment = {
+      STATIC  = "value"
+      DYNAMIC = self.id
+    }
+    when       = destroy
+    on_failure = continue
+  }
+
+  provisioner "remote-exec" {
+    inline = ["echo connected"]
+
+    connection {
+      type     = "ssh"
+      host     = self.public_ip
+      port     = 22
+      password = var.password
+    }
+  }
+}
+`)
+	if err := os.WriteFile(filename, src, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	module, diags := LoadModule(dir)
+	if diags.HasErrors() {
+		t.Fatalf("unexpected errors: %v", diags)
+	}
+
+	resource := module.ManagedResources["null_resource.example"]
+	if resource == nil {
+		t.Fatal("resource not found")
+	}
+	if len(resource.Provisioners) != 2 {
+		t.Fatalf("got %d provisioners, want 2", len(resource.Provisioners))
+	}
+
+	localExec := resource.Provisioners[0]
+	if localExec.Type != "local-exec" || localExec.When != "destroy" || localExec.OnFailure != "continue" {
+		t.Errorf("unexpected local-exec metadata: %#v", localExec)
+	}
+	if diff := cmp.Diff(map[string]interface{}{
+		"command":     "echo ready",
+		"working_dir": "path.module",
+		"environment": "{\n      STATIC  = \"value\"\n      DYNAMIC = self.id\n    }",
+	}, localExec.Config); diff != "" {
+		t.Errorf("wrong local-exec config\n%s", diff)
+	}
+
+	remoteExec := resource.Provisioners[1]
+	if remoteExec.Type != "remote-exec" || remoteExec.When != "create" || remoteExec.OnFailure != "fail" {
+		t.Errorf("unexpected remote-exec metadata: %#v", remoteExec)
+	}
+	if diff := cmp.Diff(map[string]interface{}{
+		"inline": []interface{}{"echo connected"},
+	}, remoteExec.Config); diff != "" {
+		t.Errorf("wrong remote-exec config\n%s", diff)
+	}
+	if remoteExec.Connection == nil {
+		t.Fatal("remote-exec connection not found")
+	}
+	if diff := cmp.Diff(map[string]interface{}{
+		"type":     "ssh",
+		"host":     "self.public_ip",
+		"port":     float64(22),
+		"password": "var.password",
+	}, remoteExec.Connection.Config); diff != "" {
+		t.Errorf("wrong connection config\n%s", diff)
+	}
+	if localExec.Pos.Line != 2 || remoteExec.Pos.Line != 13 || remoteExec.Connection.Pos.Line != 16 {
+		t.Errorf("wrong provisioner positions: local-exec=%d remote-exec=%d connection=%d", localExec.Pos.Line, remoteExec.Pos.Line, remoteExec.Connection.Pos.Line)
+	}
+}
+
 func slices_equal(s1, s2 []string) bool {
 	if len(s1) != len(s2) {
 		return false

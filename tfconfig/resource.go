@@ -15,9 +15,26 @@ type Resource struct {
 	Type string       `json:"type"`
 	Name string       `json:"name"`
 
-	Provider ProviderRef `json:"provider"`
+	Provider     ProviderRef    `json:"provider"`
+	Provisioners []*Provisioner `json:"provisioners,omitempty"`
 
 	Pos SourcePos `json:"pos"`
+}
+
+// Provisioner represents a "provisioner" block within a managed resource.
+type Provisioner struct {
+	Type       string                 `json:"type"`
+	When       string                 `json:"when"`
+	OnFailure  string                 `json:"on_failure"`
+	Config     map[string]interface{} `json:"config,omitempty"`
+	Connection *Connection            `json:"connection,omitempty"`
+	Pos        SourcePos              `json:"pos"`
+}
+
+// Connection represents a "connection" block within a provisioner.
+type Connection struct {
+	Config map[string]interface{} `json:"config,omitempty"`
+	Pos    SourcePos              `json:"pos"`
 }
 
 // MapKey returns a string that can be used to uniquely identify the receiver

@@ -129,6 +129,28 @@ var resourceSchema = &hcl.BodySchema{
 			Name: "provider",
 		},
 	},
+	Blocks: []hcl.BlockHeaderSchema{
+		{
+			Type:       "provisioner",
+			LabelNames: []string{"type"},
+		},
+	},
+}
+
+var provisionerSchema = &hcl.BodySchema{
+	Attributes: []hcl.AttributeSchema{
+		{
+			Name: "when",
+		},
+		{
+			Name: "on_failure",
+		},
+	},
+	Blocks: []hcl.BlockHeaderSchema{
+		{
+			Type: "connection",
+		},
+	},
 }
 
 var componentSchema = &hcl.BodySchema{
