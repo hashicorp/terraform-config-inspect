@@ -45,6 +45,9 @@ var rootSchema = &hcl.BodySchema{
 			Type:       "required_providers",
 			LabelNames: nil,
 		},
+		{
+			Type: "removed",
+		},
 	},
 }
 
@@ -133,6 +136,35 @@ var resourceSchema = &hcl.BodySchema{
 		{
 			Type:       "provisioner",
 			LabelNames: []string{"type"},
+		},
+	},
+}
+
+var removedSchema = &hcl.BodySchema{
+	Attributes: []hcl.AttributeSchema{
+		{
+			Name:     "from",
+			Required: true,
+		},
+	},
+	Blocks: []hcl.BlockHeaderSchema{
+		{
+			Type: "lifecycle",
+		},
+		{
+			Type:       "provisioner",
+			LabelNames: []string{"type"},
+		},
+		{
+			Type: "connection",
+		},
+	},
+}
+
+var removedLifecycleSchema = &hcl.BodySchema{
+	Attributes: []hcl.AttributeSchema{
+		{
+			Name: "destroy",
 		},
 	},
 }

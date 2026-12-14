@@ -609,6 +609,11 @@ func LoadModuleFromFile(file *hcl.File, mod *Module) hcl.Diagnostics {
 				diags = append(diags, versionDiags...)
 			}
 
+		case "removed":
+			removed, removedDiags := decodeRemovedBlock(block, file)
+			diags = append(diags, removedDiags...)
+			mod.Removed = append(mod.Removed, removed)
+
 		default:
 			// Should never happen because our cases above should be
 			// exhaustive for our schema.
@@ -666,6 +671,81 @@ func decodeProvisionerBlock(block *hcl.Block, file *hcl.File) (*Provisioner, hcl
 	}
 
 	return provisioner, diags
+}
+
+func decodeRemovedBlock(block *hcl.Block, file *hcl.File) (*Removed, hcl.Diagnostics) {
+	content, _, diags := block.Body.PartialContent(removedSchema)
+	removed := &Removed{
+		Pos: sourcePosHCL(block.DefRange),
+	}
+
+	if attr, exists := content.Attributes["from"]; exists {
+		rng := attr.Expr.Range()
+		removed.From = string(rng.SliceBytes(file.Bytes))
+		if traversal, travDiags := hcl.AbsTraversalForExpr(attr.Expr); !travDiags.HasErrors() {
+			removed.From = traversalString(traversal)
+		}
+	}
+
+	// A connection block directly inside "removed" acts as the default
+	// connection for its provisioners, as with resource blocks.
+	var defaultConn *Connection
+	for _, innerBlock := range content.Blocks {
+		if innerBlock.Type == "connection" {
+			defaultConn = &Connection{
+				Config: decodeBodyAttributes(innerBlock.Body, file),
+				Pos:    sourcePosHCL(innerBlock.DefRange),
+			}
+		}
+	}
+
+	for _, innerBlock := range content.Blocks {
+		switch innerBlock.Type {
+		case "lifecycle":
+			lcContent, _, lcDiags := innerBlock.Body.PartialContent(removedLifecycleSchema)
+			diags = append(diags, lcDiags...)
+			if attr, exists := lcContent.Attributes["destroy"]; exists {
+				var destroy bool
+				if valDiags := gohcl.DecodeExpression(attr.Expr, nil, &destroy); !valDiags.HasErrors() {
+					removed.Destroy = &destroy
+				}
+			}
+		case "provisioner":
+			provisioner, provisionerDiags := decodeProvisionerBlock(innerBlock, file)
+			diags = append(diags, provisionerDiags...)
+			if provisioner.Connection == nil && defaultConn != nil {
+				provisioner.Connection = defaultConn
+			}
+			removed.Provisioners = append(removed.Provisioners, provisioner)
+		}
+	}
+
+	return removed, diags
+}
+
+// traversalString renders an absolute traversal like "module.foo.aws_instance.bar[0]".
+func traversalString(traversal hcl.Traversal) string {
+	var sb strings.Builder
+	for i, step := range traversal {
+		switch ts := step.(type) {
+		case hcl.TraverseRoot:
+			sb.WriteString(ts.Name)
+		case hcl.TraverseAttr:
+			if i > 0 {
+				sb.WriteByte('.')
+			}
+			sb.WriteString(ts.Name)
+		case hcl.TraverseIndex:
+			valJSON, err := ctyjson.Marshal(ts.Key, ts.Key.Type())
+			if err != nil {
+				return ""
+			}
+			sb.WriteByte('[')
+			sb.Write(valJSON)
+			sb.WriteByte(']')
+		}
+	}
+	return sb.String()
 }
 
 func decodeKeyword(expr hcl.Expression) string {

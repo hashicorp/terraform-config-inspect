@@ -273,3 +273,84 @@ func slices_equal(s1, s2 []string) bool {
 	}
 	return true
 }
+
+func TestLoadRemovedBlocks(t *testing.T) {
+	dir := t.TempDir()
+	src := []byte(`removed {
+  from = aws_instance.example
+
+  lifecycle {
+    destroy = true
+  }
+
+  connection {
+    type = "ssh"
+    host = self.public_ip
+  }
+
+  provisioner "local-exec" {
+    when    = destroy
+    command = "echo destroying"
+  }
+
+  provisioner "remote-exec" {
+    when   = destroy
+    inline = ["echo bye"]
+  }
+}
+
+removed {
+  from = module.legacy
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = aws_instance.indexed["a"]
+}
+`)
+	if err := os.WriteFile(filepath.Join(dir, "main.tf"), src, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	module, diags := LoadModule(dir)
+	if diags.HasErrors() {
+		t.Fatalf("unexpected errors: %v", diags)
+	}
+	if len(module.Removed) != 3 {
+		t.Fatalf("got %d removed blocks, want 3", len(module.Removed))
+	}
+
+	r := module.Removed[0]
+	if r.From != "aws_instance.example" || r.Destroy == nil || !*r.Destroy || r.Pos.Line != 1 {
+		t.Errorf("unexpected first removed block: %#v", r)
+	}
+	if len(r.Provisioners) != 2 {
+		t.Fatalf("got %d provisioners, want 2", len(r.Provisioners))
+	}
+	p := r.Provisioners[0]
+	if p.Type != "local-exec" || p.When != "destroy" || p.OnFailure != "fail" || p.Pos.Line != 13 {
+		t.Errorf("unexpected provisioner: %#v", p)
+	}
+	if diff := cmp.Diff(map[string]interface{}{"command": "echo destroying"}, p.Config); diff != "" {
+		t.Errorf("wrong provisioner config\n%s", diff)
+	}
+	if p.Connection == nil || p.Connection.Pos.Line != 8 {
+		t.Fatalf("expected inherited connection, got %#v", p.Connection)
+	}
+	if diff := cmp.Diff(map[string]interface{}{"type": "ssh", "host": "self.public_ip"}, p.Connection.Config); diff != "" {
+		t.Errorf("wrong connection config\n%s", diff)
+	}
+
+	r = module.Removed[1]
+	if r.From != "module.legacy" || r.Destroy == nil || *r.Destroy || len(r.Provisioners) != 0 {
+		t.Errorf("unexpected second removed block: %#v", r)
+	}
+
+	r = module.Removed[2]
+	if r.From != `aws_instance.indexed["a"]` || r.Destroy != nil {
+		t.Errorf("unexpected third removed block: %#v", r)
+	}
+}
